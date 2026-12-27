@@ -1,0 +1,14 @@
+bin/
+obj/
+.vs/
+.idea/
+.vscode/
+*.user
+*.log
+.env
+.venv/
+__pycache__/
+*.pyc
+words.json
+.DS_Store
+Thumbs.db

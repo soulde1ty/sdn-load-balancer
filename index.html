@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Switchboard | SDN Load Balancer</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f3f5f8;color:#182538;font:15px/1.5 "Segoe UI",sans-serif}
+main,nav{max-width:1120px;padding:0 24px;margin:auto}
+header{background:#132237;color:white}
+nav,.row,.legend{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+nav{height:68px;font-size:18px}
+nav svg{width:30px}
+nav a{margin-left:auto;color:#bce6df;font-size:14px}
+h1{font-size:clamp(28px,4vw,40px);line-height:1.15;letter-spacing:-1.3px;margin:0 0 8px}
+h2{font-size:18px;margin:0}
+p{margin:0;color:#52637b}
+.row{justify-content:space-between}
+.heading{margin:32px 0 24px}
+label,small,.legend{font-size:13px;font-weight:600;color:#52637b}
+select,button{padding:9px 14px;border:1px solid #d2dbe4;background:white;border-radius:8px;font:inherit;color:inherit;cursor:pointer}
+select{display:block;color:#182538;min-width:98px;margin-top:5px}
+button{color:white;background:#06665d;border-color:#06665d;font-weight:600}
+.controls{align-items:flex-end}
+.grid{display:grid;grid-template-columns:2fr 1fr;gap:18px}
+article{padding:24px;border:1px solid #dce2ea;background:white;border-radius:16px}
+.stats{display:grid;grid-template-columns:repeat(3,1fr);margin:22px 0 26px}
+strong{display:block;font:600 clamp(21px,3vw,32px)/1.3 "Segoe UI";font-variant-numeric:tabular-nums}
+.green{color:#067366}
+.legend span:before{content:"";display:inline-block;width:10px;height:10px;background:#a6b6d2;border-radius:3px;margin-right:6px}
+.legend span:last-child:before{background:#088777}
+.bars{display:grid;grid-template-columns:36px 1fr 62px;align-items:center;gap:6px 12px;margin:18px 0;font:14px Consolas,monospace;text-align:right}
+.bars b{grid-row:span 2;text-align:left}
+.track{background:#f1f4f7;border-radius:4px;overflow:hidden}
+.track div{height:13px;background:#a6b6d2}
+.track:nth-of-type(even) div{background:#088777}
+table{width:100%;border-collapse:collapse;text-align:left;font:14px Consolas,monospace}
+td,th{padding:12px 0;border-bottom:1px solid #e8edf2}
+th{font:600 13px "Segoe UI";color:#52637b}
+td:last-child,th:last-child{text-align:right}
+.map{grid-column:1/-1}
+#tiles{display:grid;grid-template-columns:repeat(12,1fr);gap:6px;margin-top:16px}
+.tile{border-radius:6px;text-align:center;padding:6px 0;font:13px Consolas,monospace;background:#eff3f8;color:#43556d}
+.moved{background:#cff3e9;color:#03524b;box-shadow:inset 0 0 0 1px #54b5a4}
+footer{padding:16px 0 28px;color:#52637b;font-size:13px}
+#alert{color:#99210c}
+@media(max-width:800px){.grid{grid-template-columns:1fr}#tiles{grid-template-columns:repeat(6,1fr)}article{padding:16px}main{padding:0 12px}.controls{gap:8px}select,button{padding:9px 7px}small{font-size:12px}}
+</style>
+<header><nav>
+<svg viewBox="0 0 32 32" fill="none" stroke="#62dbc0" stroke-width="3" aria-hidden="true"><path d="M3 8h8l10 16h8M3 24h8L21 8h8M24 3l5 5-5 5m0 6 5 5-5 5"/></svg>
+<b>Switchboard</b><a href="/docs">API reference ↗</a></nav></header>
+<main>
+<div class="row heading">
+<div><h1>Controller load</h1><p>48 virtual switches · 4 controllers · <span id="seed"></span></p></div>
+<div class="row controls">
+<label>Hot controller<select id="hot"><option>C1</option><option>C2</option><option>C3</option><option>C4</option></select></label>
+<label>Move limit<select id="limit"><option>0</option><option>2</option><option>4</option><option>6</option><option selected>12</option><option>24</option><option>48</option></select></label>
+<button id="next">New sample</button>
+</div></div>
+<p role="alert" id="alert"></p>
+<div class="grid">
+<article>
+<div class="row"><h2>Load by controller</h2><div class="legend"><span>Before</span><span>After</span></div></div>
+<div class="stats" aria-live="polite">
+<div><small>Initial peak</small><strong id="before"></strong></div>
+<div><small>Planned peak</small><strong id="after"></strong></div>
+<div><small>Peak reduction</small><strong class="green" id="delta"></strong></div>
+</div>
+<div id="bars"></div>
+<small>Load score = 7 × packet-in events/s + 3 × active flows</small>
+</article>
+<article>
+<div class="row"><h2>Migration plan</h2><small id="count"></small></div>
+<table><thead><tr><th>Switch</th><th>Route</th><th>Score</th></tr></thead><tbody id="moves"></tbody></table>
+</article>
+<article class="map"><div class="row"><h2>Planned assignments</h2><small>Highlighted switches change controllers</small></div><div id="tiles"></div></article>
+</div><footer>Simulation only. Each run starts from the original sample.</footer>
+</main>
+<script>
+const el = id => document.getElementById(id);
+const fmt = n => n.toLocaleString("en-US");
+const nameOf = id => "S" + String(id).padStart(2,"0");
+let seed = 42, revision = 0;
+async function json(url, options) {
+  const response = await fetch(url,options);
+  if (!response.ok) throw Error(response.status);
+  return response.json();
+}
+async function update() {
+  const version = ++revision;
+  const limit = Number(el("limit").value);
+  try {
+    const data = await json("/sample?seed="+seed+"&hot="+(el("hot").selectedIndex+1));
+    data.budget = limit;
+    const plan = await json("/plan",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(data)});
+    if (revision !== version) return;
+    el("alert").textContent = "";
+    const peak = Math.max(...plan.before), final = Math.max(...plan.after);
+    el("seed").textContent = "Sample "+seed;
+    el("before").textContent = fmt(peak);
+    el("after").textContent = fmt(final);
+    el("delta").textContent = ((1-final/peak)*100).toFixed(1)+"%";
+    el("count").textContent = plan.moves.length+" moves";
+    function bar(n) {
+      return '<div class="track"><div style="width:'+n/peak*100+'%"></div></div><span>'+fmt(n)+'</span>';
+    }
+    el("bars").innerHTML = plan.before.map((n,i) =>
+      '<div class="bars"><b>C'+(i+1)+'</b>'+bar(n)+bar(plan.after[i])+'</div>').join("");
+    el("moves").innerHTML = plan.moves.map(m =>
+      '<tr><td>'+nameOf(m.id)+'</td><td>C'+m.from+' → C'+m.to+'</td><td>'+fmt(m.load)+'</td></tr>').join("") ||
+      '<tr><td colspan="3">No moves planned</td></tr>';
+    const moved = new Set(plan.moves.map(m=>m.id));
+    el("tiles").innerHTML = plan.switches.map(s =>
+      '<div class="tile '+(moved.has(s.id)?"moved":"")+'">'+nameOf(s.id)+'<br>C'+s.controller+'</div>').join("");
+  } catch {
+    if (revision === version) el("alert").textContent = "Could not refresh the plan. Check the API and reload.";
+  }
+}
+el("next").onclick = () => {seed++; update()};
+el("hot").onchange = el("limit").onchange = update;
+update();
+</script>
+</html>
